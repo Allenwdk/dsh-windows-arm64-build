@@ -1,0 +1,86 @@
+name: Package Desktop · Windows · ARM64 (unsigned)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: 'Branch to build (must contain the win-arm64 packaging changes)'
+        type: string
+        default: windows-arm64-build
+        required: true
+      build_version:
+        description: 'Optional version override (leave blank to use the checkout product version)'
+        type: string
+        default: ''
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-11-arm
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.source_ref }}
+          persist-credentials: false
+          clean: true
+      - uses: pnpm/action-setup@v5.0.0
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '^24.22.3'
+      - uses: actions/setup-dotnet@v5.4.0
+        with:
+          dotnet-version: '10.0.x'
+      - name: Configure unsigned local build settings
+        run: |
+          @'
+          DSH_DESKTOP_APP_ID=com.deepseek.harness
+          DSH_DESKTOP_AUTO_UPDATE_ENV=test
+          DSH_DESKTOP_MANDATORY_UPDATE_TEST_ORIGIN=https://example.com
+          DSH_DESKTOP_MANDATORY_UPDATE_PROD_ORIGIN=https://example.com
+          DSH_DESKTOP_MANDATORY_UPDATE_CONFIG='{"allowedAuthOrigins":["https://example.com"]}'
+          DSH_DESKTOP_WINDOWS_COMPRESSION_LEVEL=3
+          '@ | Set-Content -Path apps/desktop/.env.windows -Encoding utf8
+      - name: Install locked dependencies
+        run: |
+          node -e "console.log(JSON.stringify({platform:process.platform,arch:process.arch,node:process.version,nodePath:process.execPath}))"
+          pnpm install --frozen-lockfile
+      - name: Check Windows ARM64 packaging configuration and toolchain
+        env:
+          BUILD_VERSION: ${{ inputs.build_version }}
+        run: |
+          $packageArgs = @('run', 'package:desktop:win:arm64:unsigned', '--check')
+          if ($env:BUILD_VERSION) { $packageArgs += @('--build-version', $env:BUILD_VERSION) }
+          pnpm @packageArgs
+      - name: Build Windows ARM64 installer
+        env:
+          BUILD_VERSION: ${{ inputs.build_version }}
+        run: |
+          $packageArgs = @('run', 'package:desktop:win:arm64:unsigned')
+          if ($env:BUILD_VERSION) { $packageArgs += @('--build-version', $env:BUILD_VERSION) }
+          pnpm @packageArgs
+      - name: Upload installer
+        if: success()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: windows-arm64-unsigned-installer
+          path: |
+            apps/desktop/.desktop-build/targets/win-arm64/unsigned-artifacts/*.exe
+            apps/desktop/.desktop-build/targets/win-arm64/unsigned-artifacts/*.blockmap
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload packaging logs
+        if: always()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: windows-arm64-packaging-logs
+          include-hidden-files: true
+          path: apps/desktop/.desktop-build/packaging-runs/
+          if-no-files-found: warn
+          retention-days: 14
